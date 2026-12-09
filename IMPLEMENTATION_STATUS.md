@@ -51,3 +51,7 @@ Node 测试最初发现 Windows 临时目录清理顺序导致 EBUSY，调整后
 ## 自然语言规划
 
 新增 src/planner.mjs 与 /auto、/delegate。规划通过现有 provider runner、可选 plannerAgent、独立原生调用生成任务图；严格字段/代理/数量校验后由内核校验 DAG。/auto 只保存，/delegate 自动执行。23 项测试全部通过，含预览不启动 worker、自动依赖委派、非法 DAG 无残留与配置注入拒绝。未调用付费模型、未真实聊天联调。规划提示不是只读沙箱，provider 自动允许的工具不能由提示词保证禁止；需要审批的操作仍走手机。当前静态 DAG，不是动态模型委派工具。
+
+## 隔离并行 worker
+
+新增 Workspaces 管理器，collaboration 配置可选 worktree 模式并发 1–4；shared 仅允许 1。Run 固定执行策略，旧已有执行的 Run 保留 shared。每 attempt 独立分支/worktree，Host 捕获本地 Git 快照，依赖在后续 worktree 合并；冲突确定失败并保留现场。主工作区不自动集成、不自动清理。并行审批改为 Map 按请求 ID 路由，支持 /pending 和 /stop taskId；请求取消可分别退出。没有承诺 worktree 是沙箱或独立评审一定正确；尚无动态 DAG 与模型原生委派工具。

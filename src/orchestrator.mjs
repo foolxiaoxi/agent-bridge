@@ -1,3 +1,4 @@
+import { TaskFailure } from './execution-errors.mjs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -109,6 +110,17 @@ export class Orchestrator {
     });
   }
 
+  abandonApproval(id,attempt,fence) {
+    this.atomic(()=>{
+      const a=this.db.prepare("SELECT * FROM attempts WHERE id=? AND fence=? AND state='waiting_approval'").get(attempt,fence);
+      if(!a)return;
+      const changed=this.db.prepare("UPDATE approvals SET state='expired' WHERE id=? AND attempt=? AND fence=? AND state='pending'").run(id,attempt,fence);
+      if(!changed.changes)return;
+      this.db.prepare("UPDATE attempts SET state='running' WHERE id=?").run(attempt);
+      this.db.prepare("UPDATE tasks SET state='running' WHERE run=? AND id=?").run(a.run,a.task);
+      this.event(a.run,a.task,'approval.expired',id);
+    });
+  }
   status(run) {
     if(!this.db.prepare('SELECT 1 FROM runs WHERE id=?').get(run))throw new Error('run not found');
     const tasks=this.tasks(run),counts={};for(const t of tasks)counts[t.state]=(counts[t.state]??0)+1;
@@ -136,6 +148,9 @@ export class Orchestrator {
           if(heartbeatError)throw heartbeatError;
           executionSignal.throwIfAborted();
           this.finish(d,'succeeded',output);
+        }catch(error){
+          if(error instanceof TaskFailure && !executionSignal.aborted && !heartbeatError) this.finish(d,'failed',error.message);
+          else throw error;
         }finally{clearInterval(timer);}
       })());
     }

@@ -22,7 +22,9 @@ export function loadSettings(raw, directory) {
   }
   if (!projects.size || !agents.has(raw.defaultAgent)) throw new Error('至少配置一个项目和有效的默认代理');
   if (raw.plannerAgent !== undefined && !agents.has(raw.plannerAgent)) throw new Error('plannerAgent 必须为已配置代理');
-  return { ...raw, projects, agents, database: resolve(directory, raw.database ?? './state/bridge.sqlite') };
+  const collaboration = { isolation: 'shared', maxParallel: 1, ...raw.collaboration };
+  if (!['shared','worktree'].includes(collaboration.isolation) || !Number.isSafeInteger(collaboration.maxParallel) || collaboration.maxParallel < 1 || collaboration.maxParallel > 4 || (collaboration.isolation === 'shared' && collaboration.maxParallel !== 1)) throw new Error('collaboration: shared 只能串行；worktree 并发数为 1 至 4');
+  return { ...raw, collaboration, projects, agents, database: resolve(directory, raw.database ?? './state/bridge.sqlite') };
 }
 
 export class Host {
@@ -139,7 +141,7 @@ export class Host {
     if (!text || text.length > 12000) return send('请输入 1 至 12000 个字符。');
     const [token, ...args] = text.split(/\s+/);
     const task = this.current(chat);
-    if (token === '/help') return send('/auto 自然语言目标、/delegate 自然语言目标、/plan JSON任务图、/run、/runstatus、/runs、/runselect RunID、/attempts、/reconcile、/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
+    if (token === '/help') return send('/auto 自然语言目标、/delegate 自然语言目标、/plan JSON任务图、/run、/runstatus、/runs、/runselect RunID、/attempts、/reconcile、/worktrees、/pending、/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
     if (token === '/projects') return send([...this.settings.projects.keys()].join('\n'));
     if (token === '/agents') return send([...this.settings.agents].map(([name, config]) => `${name} · ${config.protocol}`).join('\n'));
     if (token === '/list') {
@@ -173,13 +175,23 @@ export class Host {
       if (!Number.isInteger(page) || page < 1 || page > 10000) return send('请输入有效页码。');
       return send(this.history(task.id, page).map(event => `${new Date(event.created).toISOString()} · ${event.role} / ${event.kind}\n${event.text.slice(0, 600)}`).join('\n\n') || '此页暂无记录。');
     }
+    if (token === '/pending') {
+      const pending=this.active?.task===task.id?[...(this.active.pendingRequests?.values()??[])]:[];
+      return send(pending.map(p=>p.id+' · '+p.kind+(p.approval?' · '+p.approval.attempt:'')).join('\n')||'没有等待中的请求。');
+    }
     if (token === '/stop') {
       if (this.active?.task !== task.id) return send('当前没有正在执行的任务。');
+      if(args.length){
+        const worker=this.active.workers?.get(args[0]);
+        if(!worker)return send('该子任务没有正在运行的 worker。');
+        worker.controller.abort(new Error('操作者已停止子任务 '+args[0]));
+        return send('已请求停止子任务 '+args[0]+'；已发生的文件改动不会回滚。');
+      }
       this.active.controller.abort(new Error('操作者已停止任务'));
       return send('已请求停止本轮。');
     }
     if (['/allow', '/deny', '/answer'].includes(token)) {
-      const pending = this.active?.task === task.id && this.active.pending;
+      const pending = this.active?.task === task.id && (this.active.pendingRequests?.get(args[0]) ?? (this.active.pending?.id === args[0] ? this.active.pending : null));
       const answer = token === '/answer' ? args.slice(1).join(' ') : token.slice(1);
       if (!pending || pending.id !== args[0] || (token === '/answer') !== (pending.kind === 'question') || !answer) return send('请求已过期，或编号和答复类型不匹配。');
       if (pending.approval) { try { this.kernel.decideApproval(pending.approval.id,pending.approval.attempt,pending.approval.fence,answer); } catch(error) { return send(`审批无效：${error.message}`); } }
@@ -234,16 +246,24 @@ export class Host {
     }
   }
 
-  async ask(turn, agent, kind, message, send, approval = null) {
+  async ask(turn, agent, kind, message, send, approval = null, requestSignal = turn.controller.signal) {
     turn.controller.signal.throwIfAborted();
-    if (turn.pending) return 'deny';
+    turn.pendingRequests ??= new Map();
+    if (!approval && turn.pendingRequests.size && !turn.parallel) return 'deny';
     const id = approval?.id ?? randomUUID().slice(0, 12);
-    const signal = turn.controller.signal;
+    const signal = requestSignal;
+    signal.throwIfAborted();
     let abort;
     let timeout;
     const response = new Promise(resolve => {
-      turn.pending = { id, kind, approval, resolve: decision => { turn.pending = null; resolve(decision); } };
-      const cancel = () => { if (turn.pending?.id === id) turn.pending.resolve(null); };
+      const pending = { id, kind, approval, resolve: decision => {
+        turn.pendingRequests.delete(id);
+        turn.pending = turn.pendingRequests.values().next().value ?? null;
+        resolve(decision);
+      } };
+      turn.pendingRequests.set(id,pending);
+      turn.pending ??= pending;
+      const cancel = () => { turn.pendingRequests.get(id)?.resolve(null); };
       abort = cancel;
       signal.addEventListener('abort', abort, { once: true });
       timeout = setTimeout(cancel, 10 * 60 * 1000);
@@ -253,6 +273,7 @@ export class Host {
       await send(`【${agent}】${kind === 'question' ? '提问' : '审批'} ${id}\n${String(message).slice(0, 2000)}\n${kind === 'question' ? `/answer ${id} 你的回答` : `/allow ${id} 或 /deny ${id}`}`);
       const decision = await response;
       if (decision === null && kind === 'question') throw new Error('问题已过期');
+      if (decision === null && approval) this.kernel.abandonApproval(approval.id,approval.attempt,approval.fence);
       return decision ?? 'deny';
     } finally {
       clearTimeout(timeout);
