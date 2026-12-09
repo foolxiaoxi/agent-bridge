@@ -71,6 +71,11 @@ async function runCodex(settings, turn) {
   const rpc = connect(executable, [...args, 'app-server'], turn.cwd, turn.signal, async (message, reply) => {
     const { method, params = {}, id } = message;
     if (id !== undefined) {
+      if (method === 'item/tool/call' && turn.tools) {
+        if(params.threadId!==threadId || (turnId&&params.turnId!==turnId)) return reply({contentItems:[{type:'inputText',text:'Wrong execution identity'}],success:false});
+        try { return reply({contentItems:[{type:'inputText',text:JSON.stringify(await turn.tools.call(params.tool,params.arguments))}],success:true}); }
+        catch(error){ return reply({contentItems:[{type:'inputText',text:error.message}],success:false}); }
+      }
       if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
         const detail = params.command ?? params.reason ?? method;
         return reply({ decision: await turn.ask('approval', String(detail)) === 'allow' ? 'accept' : 'decline' });
@@ -99,7 +104,7 @@ async function runCodex(settings, turn) {
   try {
     await rpc.request('initialize', { clientInfo: { name: 'agent-bridge', version: '0.2.0' }, capabilities: { experimentalApi: true } });
     rpc.notify('initialized', {});
-    const options = { cwd: turn.cwd, approvalPolicy: 'on-request', sandbox: 'read-only' };
+    const options = { cwd: turn.cwd, approvalPolicy: 'on-request', sandbox: 'read-only', ...(turn.tools ? {dynamicTools:turn.tools.definitions.map(t=>({...t,type:'function'}))} : {}) };
     const started = turn.nativeId
       ? await rpc.request('thread/resume', { ...options, threadId: turn.nativeId })
       : await rpc.request('thread/start', options);
@@ -124,6 +129,7 @@ async function runClaude(settings, turn) {
     const result = query({ prompt: turn.prompt, options: {
       cwd: turn.cwd, abortController, env: agentEnvironment(), permissionMode: 'default',
       settingSources: ['user', 'project', 'local'],
+      ...(turn.tools ? {mcpServers:{'bridge-runtime':{...turn.tools.mcp,type:'stdio'}},mcpServersDelivery:'initialize'} : {}),
       ...(settings.command ? { pathToClaudeCodeExecutable: settings.command[0] } : {}),
       ...(turn.nativeId ? { resume: turn.nativeId } : {}),
       canUseTool: async (name, input) => {
@@ -171,7 +177,8 @@ async function runACP(settings, turn) {
   });
   try {
     const capabilities = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'agent-bridge', version: '0.2.0' } });
-    const options = { cwd: turn.cwd, mcpServers: [] };
+    const options = { cwd: turn.cwd, mcpServers: turn.tools ? [{name:'bridge-runtime',command:turn.tools.mcp.command,args:turn.tools.mcp.args,env:Object.entries(turn.tools.mcp.env).map(([name,value])=>({name,value}))}] : [] };
+    if(turn.tools && capabilities.agentCapabilities?.mcpCapabilities?.stdio===false) throw new Error('ACP provider explicitly refuses stdio MCP');
     if (turn.nativeId) {
       if (!capabilities.agentCapabilities?.loadSession) throw new Error('此 ACP 客户端未声明会话恢复能力。');
       sessionId = turn.nativeId;

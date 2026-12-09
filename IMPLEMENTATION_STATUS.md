@@ -1,3 +1,5 @@
+以下早期章节按实施顺序保留；当前能力以文末最新章节和 README 为准。
+
 # 实施状态
 
 以 Node 主程序为产品基线（用户已确认）。本文件只记录实际交付，不代表整体方案完成。
@@ -55,3 +57,13 @@ Node 测试最初发现 Windows 临时目录清理顺序导致 EBUSY，调整后
 ## 隔离并行 worker
 
 新增 Workspaces 管理器，collaboration 配置可选 worktree 模式并发 1–4；shared 仅允许 1。Run 固定执行策略，旧已有执行的 Run 保留 shared。每 attempt 独立分支/worktree，Host 捕获本地 Git 快照，依赖在后续 worktree 合并；冲突确定失败并保留现场。主工作区不自动集成、不自动清理。并行审批改为 Map 按请求 ID 路由，支持 /pending 和 /stop taskId；请求取消可分别退出。没有承诺 worktree 是沙箱或独立评审一定正确；尚无动态 DAG 与模型原生委派工具。
+
+## 运行中动态 DAG 与通用子任务工具（当前）
+
+新增 dynamic-graph、runtime-tools、tools-stdio。worker 可查询任务、非阻塞委派、原子更新/取消 pending DAG；包含完整图校验、backend 白名单、attempt/fence/lease 校验、持久幂等回执。schema 3 新增 graph_receipts。取消保留历史，阻塞依赖。每调用最多 16 个目标，每 Run 最多 64 项任务和 64 次成功变更。
+
+Codex 注入 dynamic tools；Claude SDK/ACP 注入 scoped stdio MCP。Host 自动推进更新后的图；原生调用返回后关闭工具，再捕获代码快照。worktree 中动态子任务继承依赖代码，review 可重接依赖。当前有批次屏障，不支持父任务阻塞等待/slot 让渡/自动唤醒；使用后续 continuation。
+
+全套 34 项 Node 测试通过，无失败/取消/跳过，含真实 Git 父→子→review、真实 MCP 子进程及 Codex/ACP 模拟协议。未调用付费模型，真实 Claude MCP、真实 Codex/ACP 版本与三平台原生运行尚未联调。MCP facade 支持所需基础工具方法、协议 2024-11-05；本机 capability 不是恶意进程隔离。
+
+仍未完成：通用 mailbox、任意运行中 agent 消息、自动质量验收/主目录集成、专用连接器、安装与发布 UI。未知结果仍需证据核对。

@@ -11,7 +11,7 @@ export class Orchestrator {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     const hasVersion=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
-    if(hasVersion){const versions=this.db.prepare('SELECT version FROM schema_version').all();if(versions.length!==1||![1,2].includes(versions[0].version)){this.db.close();throw new Error('unsupported kernel schema');}}
+    if(hasVersion){const versions=this.db.prepare('SELECT version FROM schema_version').all();if(versions.length!==1||![1,2,3].includes(versions[0].version)){this.db.close();throw new Error('unsupported kernel schema');}}
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -23,7 +23,7 @@ export class Orchestrator {
       CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY,run TEXT NOT NULL,task TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL);`);
     this.atomic(()=>{
       this.db.exec("CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,attempt TEXT NOT NULL REFERENCES attempts(id),fence INTEGER NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,decision TEXT,expires INTEGER NOT NULL)");
-      this.db.exec('DELETE FROM schema_version; INSERT INTO schema_version VALUES(2)');
+      this.db.exec('CREATE TABLE IF NOT EXISTS graph_receipts(run TEXT NOT NULL,attempt TEXT NOT NULL,request TEXT NOT NULL,body TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(attempt,request)); DELETE FROM schema_version; INSERT INTO schema_version VALUES(3)');
     });
   }
   close() { this.db.close(); }
@@ -57,7 +57,7 @@ export class Orchestrator {
   propagateBlocked() {
     let changed;
     do {
-      const rows=this.db.prepare("SELECT t.run,t.id FROM tasks t WHERE t.state='pending' AND EXISTS(SELECT 1 FROM deps d JOIN tasks p ON p.run=d.run AND p.id=d.dependency WHERE d.run=t.run AND d.task=t.id AND p.state IN ('failed','blocked'))").all();
+      const rows=this.db.prepare("SELECT t.run,t.id FROM tasks t WHERE t.state='pending' AND EXISTS(SELECT 1 FROM deps d JOIN tasks p ON p.run=d.run AND p.id=d.dependency WHERE d.run=t.run AND d.task=t.id AND p.state IN ('failed','blocked','cancelled'))").all();
       changed=rows.length;
       for(const t of rows){this.db.prepare("UPDATE tasks SET state='blocked',result='dependency failed' WHERE run=? AND id=?").run(t.run,t.id);this.event(t.run,t.id,'task.blocked','dependency failed');}
     } while(changed);
@@ -124,7 +124,7 @@ export class Orchestrator {
   status(run) {
     if(!this.db.prepare('SELECT 1 FROM runs WHERE id=?').get(run))throw new Error('run not found');
     const tasks=this.tasks(run),counts={};for(const t of tasks)counts[t.state]=(counts[t.state]??0)+1;
-    const state=counts.outcome_unknown?'needs_reconciliation':counts.waiting_approval?'waiting_approval':counts.running||counts.starting?'running':counts.pending?'pending':counts.failed||counts.blocked?'failed':'succeeded';
+    const state=counts.outcome_unknown?'needs_reconciliation':counts.waiting_approval?'waiting_approval':counts.running||counts.starting?'running':counts.pending?'pending':counts.failed||counts.blocked?'failed':counts.cancelled?'cancelled':'succeeded';
     return {run,state,counts};
   }
 

@@ -66,3 +66,18 @@ test('configuration refuses shared-directory concurrency',()=>{
   const dir=mkdtempSync(join(tmpdir(),'bridge-config-'));
   assert.throws(()=>loadSettings({projects:{sample:'.'},agents:{a:{protocol:'codex',command:['mock']}},defaultAgent:'a',collaboration:{isolation:'shared',maxParallel:2}},dir),/shared/);
 });
+
+test('runtime-delegated child inherits captured parent code and updated reviewer dependency',{timeout:20000},async t=>{
+ const {host,root,base,send}=await fixture(t,{
+  codex:async(_,turn)=>{
+   writeFileSync(join(turn.cwd,'parent.txt'),'parent code');
+   turn.tools.call('bridge_mutate_graph',{requestId:'discover-child',add:[{id:'child',backend:'beta',prompt:'extend parent'}],update:[{id:'review',dependsOn:['child']}]});
+   return 'parent delegated child';
+  },
+  acp:async(_,turn)=>{assert.equal(readFileSync(join(turn.cwd,'parent.txt'),'utf8'),'parent code');writeFileSync(join(turn.cwd,'child.txt'),'child code');return 'child finished';},
+  claude:async(_,turn)=>{assert.equal(readFileSync(join(turn.cwd,'parent.txt'),'utf8'),'parent code');assert.equal(readFileSync(join(turn.cwd,'child.txt'),'utf8'),'child code');return 'reviewed combined code';}
+ });
+ const p={objective:'dynamic worktrees',tasks:[{id:'lead',backend:'alpha',prompt:'discover work'},{id:'review',backend:'reviewer',prompt:'review',dependsOn:['lead']}]};
+ await host.message('owner','/plan '+JSON.stringify(p),send);await host.message('owner','/run',send);await host.active?.done;
+ const run=host.runs.current(host.current('owner').id);assert.equal(host.kernel.status(run).state,'succeeded');assert.equal(host.runs.workspaces.list(run).length,3);assert.equal(await git(root,['rev-parse','HEAD']),base);assert.equal(existsSync(join(root,'parent.txt')),false);
+});
