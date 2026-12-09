@@ -165,9 +165,27 @@ worker 的原生工具循环可调用以下工具，无需重新发送 /plan：
 - 工具仅授权当前 Run 的有效 attempt；结束、取消或 fence 失效后不能调用。只能修改/取消 pending，不能改写 running 或已结束任务。
 - 取消保留 cancelled 历史并阻塞其依赖；含取消任务的 Run 不汇总为全成功。
 - 整笔校验循环、缺失依赖、字段和代理白名单；失败回滚。同一 attempt 的 requestId 重试必须参数一致，回执持久化。
-- 每次最多 16 个变更目标；每 Run 最多 64 项任务（含取消历史）与 64 次成功变更。数据库升级至 schema 3。
-- 委派不阻塞父任务、不自动恢复父会话。当前批次全部 worker 结束后调度新任务；需要汇总时添加依赖子任务的 continuation/review，不要占着父执行槽等待。
+- 每次最多 16 个变更目标；每 Run 最多 64 项任务（含取消历史）与 64 次成功变更。数据库升级至 schema 4。
+- 默认委派非阻塞；需要父任务自动恢复时使用下文 bridge_wait_tasks。当前批次全部 worker 结束后调度新任务。
 - Codex 使用 app-server dynamic tools；Claude Agent SDK、ACP 使用专属 stdio MCP。ACP 客户端需支持 stdio MCP。facade 仅实现 initialize/ping/tools/list/tools/call，协议版本 2024-11-05，不是完整通用 MCP 服务。
 - MCP 连接本机 loopback，随机凭据通过子进程环境传递，不放入任务文本或命令行。它不是针对有本机进程/文件权限的 agent 的安全沙箱；原生工具审批仍保留。
 
 验证：34 项测试通过，包括真实 MCP 子进程、Codex/ACP 协议模拟、Host 自动推进，以及真实 Git 动态子任务继承与 review 集成。未调用付费模型；真实 Claude/Codex/ACP 客户端兼容性及 macOS/Linux 原生运行仍需联调。
+
+## 父任务等待与自动恢复
+
+worker 委派子任务后，可调用 bridge_wait_tasks：
+
+```json
+{"requestId":"wait-tests-1","tasks":["extra"]}
+```
+
+成功返回 endTurn=true 后，模型应立即结束本轮并输出阶段摘要，不能在原生工具调用内轮询等待。Host 在本轮正常返回、代码快照保存后，原子保存挂起状态并释放执行槽。即使容量为 1，也能继续运行子任务。
+
+内核生成一个 succeeded 的 checkpoint 内部任务，把子任务对父任务的依赖改接到 checkpoint，并让同一逻辑父任务等待 checkpoint 与子任务；原有 reviewer 仍等待父任务最终完成。checkpoint 只表示阶段已保存，不表示原任务完成，会出现在任务列表中并计入 64 项预算。每次等待最多 16 个目标、每 attempt 一次等待请求；重试参数必须一致。等待后调用者不能再修改任务图。缺失、自等待或形成环会拒绝。
+
+全部等待目标成功后，Host 自动为原逻辑任务创建新 attempt、新原生会话，附带直接依赖的有限结果上下文。worktree 模式创建新工作区，集成 checkpoint 和子任务代码。不是恢复 CLI 的内存栈或完整历史；模型应核对阶段摘要与实际代码，避免重复副作用。
+
+子任务失败/取消会阻塞父任务和后续 reviewer；结果未知时不自动重放。进程重启保留已落盘的挂起状态，但仍需操作者发送 /run 继续；若在阶段落盘前崩溃，维持 outcome_unknown 核对流程。/stop 也不回滚已经产生的修改。工具请求本身不强制中断模型，若模型不结束原生 turn，槽位不会提前释放。
+
+当前全套 37 项测试通过，新增容量 1 的自动恢复、幂等/非法等待、重开数据库与失败阻塞、真实 Git checkpoint→子任务→父恢复→review。未调用付费模型。

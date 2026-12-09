@@ -67,3 +67,11 @@ Codex 注入 dynamic tools；Claude SDK/ACP 注入 scoped stdio MCP。Host 自�
 全套 34 项 Node 测试通过，无失败/取消/跳过，含真实 Git 父→子→review、真实 MCP 子进程及 Codex/ACP 模拟协议。未调用付费模型，真实 Claude MCP、真实 Codex/ACP 版本与三平台原生运行尚未联调。MCP facade 支持所需基础工具方法、协议 2024-11-05；本机 capability 不是恶意进程隔离。
 
 仍未完成：通用 mailbox、任意运行中 agent 消息、自动质量验收/主目录集成、专用连接器、安装与发布 UI。未知结果仍需证据核对。
+
+## 父任务挂起与自动恢复（最新）
+
+schema 4 增加 task_waits；bridge_wait_tasks 持久化等待请求，模型正常结束 turn 后，tick 原子保存 checkpoint、重接依赖、关闭旧 attempt 为 suspended 并释放执行槽。父任务保持相同逻辑 ID，子任务成功后调度新 attempt，注入 checkpoint/子任务上下文；worktree 恢复集成真实代码快照。原有 reviewer 等待父任务最终结果。
+
+等待是协作式结束 turn，不是保持原生工具调用阻塞，也不是恢复原生会话内存栈。当前批次屏障仍在；重启不自动启动 Run，需 /run。阶段落盘前异常仍进入 unknown，不盲重放。子失败/取消阻塞父任务。每次最多 16 个等待目标，checkpoint 计入 64 任务预算，等待请求幂等且校验循环。请求后禁止调用者进一步 mutation。
+
+37 项完整测试通过（0 失败/取消/跳过），新增单槽自动恢复、等待重试/非法输入、数据库重开及子失败传播、真实 Git 的 checkpoint/子代码继承与最终 review。真实付费 provider 尚未联调。

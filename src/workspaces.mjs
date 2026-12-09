@@ -50,7 +50,7 @@ export class Workspaces {
       await git(session.root,['worktree','add','-b',branch,path,session.base],signal);
       const deps=this.host.kernel.db.prepare('SELECT dependency FROM deps WHERE run=? AND task=? ORDER BY dependency').all(d.run,d.task);
       for(const {dependency} of deps) {
-        const artifact=this.db.prepare("SELECT * FROM worktree_attempts WHERE run=? AND task=? AND state='ready' ORDER BY rowid DESC LIMIT 1").get(d.run,dependency);
+        const artifact=this.db.prepare("SELECT * FROM worktree_attempts WHERE run=? AND task=? AND state='ready' ORDER BY rowid DESC LIMIT 1").get(d.run,dependency) ?? this.db.prepare("SELECT * FROM worktree_attempts WHERE attempt=? AND state='ready'").get(this.host.kernel.db.prepare("SELECT w.attempt FROM task_waits w JOIN attempts a ON a.id=w.attempt WHERE a.run=? AND w.checkpoint=? AND w.state='suspended'").get(d.run,dependency)?.attempt ?? '');
         if(!artifact?.commit_sha)throw new Error(`依赖 ${dependency} 没有已确认代码快照；仅核对文字结果不足以集成`);
         await this.verify(artifact,session,signal);
         // Merge only immutable commits captured by this Host. Conflict preserves the worktree for inspection.

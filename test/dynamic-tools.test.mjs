@@ -94,3 +94,27 @@ test('removing a pending dependency blocks descendants and budget is enforced',t
  const tooMany=Array.from({length:17},(_,i)=>({id:'t'+i,backend:'a',prompt:'p'}));assert.throws(()=>mutateGraph(s,d,'too-many',{add:tooMany},agents),/size/);
  assert.equal(s.tasks(run).some(t=>t.id==='t0'),false);
 });
+
+test('parent yields the only slot, child executes, then logical parent resumes before reviewer',{timeout:10000},async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'bridge-wait-host-'));const settings=loadSettings({projects:{sample:'.'},agents:{a:{protocol:'codex',command:['mock']}},defaultAgent:'a'},dir);
+ const calls=[];let phases=0;const host=new Host(settings,{codex:async(_,turn)=>{
+  const id=turn.tools.call('bridge_tasks',{}).tasks.find(x=>x.state==='running').id;calls.push(id);
+  if(id==='lead'&&phases++===0){turn.tools.call('bridge_delegate_task',{requestId:'child',task:{id:'child',backend:'a',prompt:'child work'}});const args={requestId:'wait',tasks:['child']};assert.equal(turn.tools.call('bridge_wait_tasks',args).endTurn,true);assert.equal(turn.tools.call('bridge_wait_tasks',args).endTurn,true);assert.throws(()=>turn.tools.call('bridge_delegate_task',{requestId:'late',task:{id:'late',backend:'a',prompt:'late'}}),/wait/);return 'parent checkpoint';}
+  if(id==='lead'){assert.match(turn.prompt,/自动恢复/);assert.match(turn.prompt,/child result/);assert.match(turn.prompt,/parent checkpoint/);return 'parent final';}
+  if(id==='review')assert.match(turn.prompt,/parent final/);
+  return id+' result';
+ }});t.after(()=>host.close());const send=async()=>{};
+ await host.message('owner','/new sample wait',send);await host.message('owner','/plan '+JSON.stringify({objective:'wait',tasks:[{id:'lead',backend:'a',prompt:'lead'},{id:'review',backend:'a',prompt:'review',dependsOn:['lead']}]}),send);
+ await host.message('owner','/run',send);await host.active?.done;
+ assert.deepEqual(calls,['lead','child','lead','review']);const run=host.runs.current(host.current('owner').id);assert.equal(host.kernel.status(run).state,'succeeded');assert.equal(host.kernel.db.prepare("SELECT count(*) n FROM attempts WHERE state='suspended'").get().n,1);
+});
+
+test('suspended parent survives reopen and child failure blocks it without replay',async t=>{
+ const {s,run,d,agents}=kernel(t);const tools=await openTools(s,d,agents,new AbortController().signal);t.after(()=>tools.close());
+ tools.call('bridge_delegate_task',{requestId:'child',task:{id:'child',backend:'a',prompt:'child'}});
+ assert.throws(()=>tools.call('bridge_wait_tasks',{requestId:'self',tasks:['lead']}),/self/);
+ assert.throws(()=>tools.call('bridge_wait_tasks',{requestId:'missing',tasks:['missing']}),/missing/);
+ tools.call('bridge_wait_tasks',{requestId:'wait',tasks:['child']});
+ const {suspendTask}=await import('../src/task-waits.mjs');assert.equal(suspendTask(s,d,'checkpoint'),true);assert.throws(()=>tools.call('bridge_tasks',{}),/stale/);
+ const path=s.db.location();const reopened=new Orchestrator(path);try{assert.equal(reopened.recoverExpired(Number.MAX_SAFE_INTEGER),0);reopened.schedule(1,run);const child=reopened.claim(60000,run);assert.equal(child.task,'child');reopened.finish(child,'failed','child failed');assert.equal(reopened.tasks(run).find(x=>x.id==='lead').state,'blocked');assert.equal(reopened.tasks(run).find(x=>x.id==='review').state,'blocked');}finally{reopened.close();}
+});

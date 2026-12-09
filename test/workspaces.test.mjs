@@ -81,3 +81,12 @@ test('runtime-delegated child inherits captured parent code and updated reviewer
  await host.message('owner','/plan '+JSON.stringify(p),send);await host.message('owner','/run',send);await host.active?.done;
  const run=host.runs.current(host.current('owner').id);assert.equal(host.kernel.status(run).state,'succeeded');assert.equal(host.runs.workspaces.list(run).length,3);assert.equal(await git(root,['rev-parse','HEAD']),base);assert.equal(existsSync(join(root,'parent.txt')),false);
 });
+
+test('waiting parent resumes in a fresh worktree with its checkpoint and child code',{timeout:25000},async t=>{
+ let phase=0;const calls=[];const f=await fixture(t,{codex:async(_,turn)=>{
+  calls.push('parent');if(phase++===0){writeFileSync(join(turn.cwd,'parent.txt'),'checkpoint code');turn.tools.call('bridge_delegate_task',{requestId:'child',task:{id:'child',backend:'beta',prompt:'extend parent'}});turn.tools.call('bridge_wait_tasks',{requestId:'wait',tasks:['child']});return 'checkpoint summary';}
+  assert.equal(readFileSync(join(turn.cwd,'parent.txt'),'utf8'),'checkpoint code');assert.equal(readFileSync(join(turn.cwd,'child.txt'),'utf8'),'child code');assert.match(turn.prompt,/child finished/);writeFileSync(join(turn.cwd,'final.txt'),'resumed');return 'parent finished';
+ },acp:async(_,turn)=>{calls.push('child');assert.equal(readFileSync(join(turn.cwd,'parent.txt'),'utf8'),'checkpoint code');writeFileSync(join(turn.cwd,'child.txt'),'child code');return 'child finished';},claude:async(_,turn)=>{calls.push('review');assert.equal(readFileSync(join(turn.cwd,'final.txt'),'utf8'),'resumed');return 'verified';}});
+ await f.host.message('owner','/plan '+JSON.stringify({objective:'wait worktrees',tasks:[{id:'lead',backend:'alpha',prompt:'lead'},{id:'review',backend:'reviewer',prompt:'review',dependsOn:['lead']}]}),f.send);await f.host.message('owner','/run',f.send);await f.host.active?.done;
+ assert.deepEqual(calls,['parent','child','parent','review']);const run=f.host.runs.current(f.host.current('owner').id);assert.equal(f.host.kernel.status(run).state,'succeeded');assert.equal(await git(f.root,['rev-parse','HEAD']),f.base);
+});

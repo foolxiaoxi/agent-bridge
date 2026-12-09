@@ -8,6 +8,7 @@ export function mutateGraph(kernel, caller, key, patch, backends) {
   return kernel.atomic(()=>{
     const active=kernel.db.prepare("SELECT * FROM attempts WHERE id=? AND run=? AND task=? AND fence=? AND state='running' AND deadline>?").get(caller.id,caller.run,caller.task,caller.fence,Date.now());
     if(!active)throw new Error('caller is stale or not executing');
+    if(kernel.db.prepare('SELECT 1 FROM task_waits WHERE attempt=?').get(caller.id))throw new Error('wait requested: graph frozen for caller');
     const prior=kernel.db.prepare('SELECT * FROM graph_receipts WHERE attempt=? AND request=?').get(caller.id,key);
     if(prior){if(prior.body!==body)throw new Error('requestId conflict');return JSON.parse(prior.result);}
     if(kernel.db.prepare('SELECT count(*) AS n FROM graph_receipts WHERE run=?').get(caller.run).n>=64)throw new Error('Run mutation budget exhausted');

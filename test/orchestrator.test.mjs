@@ -62,7 +62,7 @@ test('recovery invalidates pending approval; future schema rejected without muta
 test('v1 upgrade preserves runs, task states and queued effects',t=>{
   const file=setup(t);let s=new Orchestrator(file);const run=s.submit('migration',plan());s.schedule(1);
   s.db.exec('DROP TABLE approvals; UPDATE schema_version SET version=1');s.close();
-  s=new Orchestrator(file);t.after(()=>s.close());assert.equal(s.db.prepare('SELECT version FROM schema_version').get().version,3);
+  s=new Orchestrator(file);t.after(()=>s.close());assert.equal(s.db.prepare('SELECT version FROM schema_version').get().version,4);
   assert.equal(s.submit('migration',plan()),run);const d=s.claim();assert.ok(d);assert.equal(s.requestApproval(d,'confirm migration').length>0,true);
 });
 test('tick renews leases while backend remains active',async t=>{
