@@ -1,0 +1,12 @@
+{
+  "projects": {
+    "sample": "./sample-workspace"
+  },
+  "agents": {
+    "codex": { "protocol": "codex", "command": ["codex"] },
+    "claude": { "protocol": "claude" }
+  },
+  "defaultAgent": "codex",
+  "database": "./state/bridge.sqlite",
+  "feishu": { "owner": "REPLACE_WITH_YOUR_OPEN_ID", "domain": "feishu" }
+}

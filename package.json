@@ -1,0 +1,13 @@
+{
+  "name": "agent-bridge",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": { "start": "node src/main.mjs", "test": "node --test" },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@larksuiteoapi/node-sdk": "1.77.0"
+  }
+}
