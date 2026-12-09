@@ -1,0 +1,9 @@
+/config.toml
+/state/
+/dist/
+/agent-bridge-*/
+/.env
+/.env.*
+/*.sqlite*
+/*.log
+/*.zip
