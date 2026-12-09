@@ -1,3 +1,4 @@
+import { parsePlan, planningPrompt } from './planner.mjs';
 import { contextPack } from './context-pack.mjs';
 // Shared service for chat channels. Capacity stays at one until workspace isolation exists.
 export class RunService {
@@ -18,7 +19,15 @@ export class RunService {
     return `Run ${run}\n${this.kernel.status(run).state}\n` + this.kernel.tasks(run).map(t => `${t.id} · ${t.backend} · ${t.state}${t.result ? '\n' + t.result.slice(0, 500) : ''}`).join('\n');
   }
   async command(token, args, task, chat, send) {
-    if (!['/plan', '/run', '/runstatus', '/runs', '/runselect', '/attempts', '/reconcile'].includes(token)) return false;
+    if (!['/auto', '/delegate', '/plan', '/run', '/runstatus', '/runs', '/runselect', '/attempts', '/reconcile'].includes(token)) return false;
+    if (token === '/auto' || token === '/delegate') {
+      if(this.host.active){await send('请先结束当前执行。');return true;}
+      const goal=args.join(' ').trim();if(!goal){await send('用法：/auto 自然语言目标（只规划）或 /delegate 自然语言目标（规划后执行）');return true;}
+      const turn={controller:new AbortController(),task:task.id,chat,pending:null};
+      this.host.active=turn;
+      turn.done=this.plan(goal,task,turn,send,token==='/delegate');
+      await send(token==='/delegate'?'正在规划，校验通过后将委派执行；可用 /stop 停止。':'正在生成任务图，不会自动执行；可用 /stop 停止。');return true;
+    }
     if (token === '/runs') {
       const rows=this.host.db.prepare('SELECT run FROM collaboration_runs WHERE task=? ORDER BY rowid DESC LIMIT 30').all(task.id);
       await send(rows.map(r=>this.kernel.status(r.run).run+' · '+this.kernel.status(r.run).state).join(String.fromCharCode(10))||'当前任务还没有 Run。');return true;
@@ -65,6 +74,33 @@ export class RunService {
     turn.done = this.execute(run, task, turn, send);
     await send(`Run 已启动 ${run}；当前按单执行槽自动推进依赖。`);
     return true;
+  }
+  async plan(goal,task,turn,send,execute) {
+    const timer=setTimeout(()=>turn.controller.abort(new Error('规划超时')),600000);
+    let handedOff=false;
+    try {
+      const name=this.host.settings.plannerAgent??this.host.settings.defaultAgent;
+      const config=this.host.settings.agents.get(name);
+      if(!config)throw new Error('规划代理未配置');
+      this.host.add(task.id,'operator','planning-goal',goal);
+      const raw=await this.host.execute[config.protocol](config,{
+        cwd:task.root,signal:turn.controller.signal,prompt:planningPrompt(goal,this.host.settings.agents),
+        saveNative:id=>this.host.add(task.id,name,'planning-session',id),
+        // No planning-time permissions are auto-approved. Questions remain interactive.
+        ask:(kind,message)=>this.host.ask(turn,name,kind,message,send),
+      });
+      turn.controller.signal.throwIfAborted();
+      if(!this.host.allowed(task))throw new Error('项目授权已失效');
+      this.host.add(task.id,name,'planning-output',String(raw).slice(0,100000));
+      const plan=parsePlan(raw,this.host.settings.agents);
+      const run=this.kernel.submit(task.id+':'+JSON.stringify(plan),plan);
+      this.host.db.prepare('INSERT OR IGNORE INTO collaboration_runs VALUES(?,?)').run(run,task.id);
+      this.host.cursor('selected-run:'+task.id,run);
+      await send('规划已校验并保存。'+String.fromCharCode(10)+this.summary(run));
+      clearTimeout(timer);
+      if(execute){handedOff=true;await this.execute(run,task,turn,send);}else await send('发送 /run 开始执行。');
+    } catch(e){this.host.add(task.id,'host','planning-error',e.message);await send('规划未完成：'+e.message+'；没有自动启动任务。').catch(()=>{});}
+    finally{clearTimeout(timer);if(!handedOff&&this.host.active===turn)this.host.active=null;}
   }
   async execute(run, task, turn, send) {
     const timeout = setTimeout(() => turn.controller.abort(new Error('协作运行超时')), 3600000);

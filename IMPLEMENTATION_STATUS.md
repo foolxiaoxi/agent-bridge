@@ -47,3 +47,7 @@ Node 测试最初发现 Windows 临时目录清理顺序导致 EBUSY，调整后
 ## 手机恢复与上下文增量
 
 新增 /runs、/runselect、/attempts、/reconcile；仅对当前已授权协作任务的 Run 操作，核对绑定最新 fence 并要求证据文本，不自动重执行。Run 选择持久化。新增 src/context-pack.mjs，只携带直接依赖的成功结果，结果正文预算 16000 Unicode 码点，显式记录省略；不是精确 token 限制。19 项测试全部通过，包括手机核对不重放、跨任务选择拒绝和 Unicode 预算。证据当前为操作者声明，尚无 provider 自动验证与两阶段确认。
+
+## 自然语言规划
+
+新增 src/planner.mjs 与 /auto、/delegate。规划通过现有 provider runner、可选 plannerAgent、独立原生调用生成任务图；严格字段/代理/数量校验后由内核校验 DAG。/auto 只保存，/delegate 自动执行。23 项测试全部通过，含预览不启动 worker、自动依赖委派、非法 DAG 无残留与配置注入拒绝。未调用付费模型、未真实聊天联调。规划提示不是只读沙箱，provider 自动允许的工具不能由提示词保证禁止；需要审批的操作仍走手机。当前静态 DAG，不是动态模型委派工具。

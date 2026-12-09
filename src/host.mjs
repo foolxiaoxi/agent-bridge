@@ -21,6 +21,7 @@ export function loadSettings(raw, directory) {
     if (config.protocol === 'claude' && config.command?.length > 1) throw new Error(`Claude 只接受可执行文件路径: ${name}`);
   }
   if (!projects.size || !agents.has(raw.defaultAgent)) throw new Error('至少配置一个项目和有效的默认代理');
+  if (raw.plannerAgent !== undefined && !agents.has(raw.plannerAgent)) throw new Error('plannerAgent 必须为已配置代理');
   return { ...raw, projects, agents, database: resolve(directory, raw.database ?? './state/bridge.sqlite') };
 }
 
@@ -138,7 +139,7 @@ export class Host {
     if (!text || text.length > 12000) return send('请输入 1 至 12000 个字符。');
     const [token, ...args] = text.split(/\s+/);
     const task = this.current(chat);
-    if (token === '/help') return send('/plan JSON任务图、/run、/runstatus、/runs、/runselect RunID、/attempts、/reconcile、/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
+    if (token === '/help') return send('/auto 自然语言目标、/delegate 自然语言目标、/plan JSON任务图、/run、/runstatus、/runs、/runselect RunID、/attempts、/reconcile、/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
     if (token === '/projects') return send([...this.settings.projects.keys()].join('\n'));
     if (token === '/agents') return send([...this.settings.agents].map(([name, config]) => `${name} · ${config.protocol}`).join('\n'));
     if (token === '/list') {
