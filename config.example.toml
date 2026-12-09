@@ -14,7 +14,7 @@ type = "collaboration"
 [projects.agent.options]
 work_dir = "${AGENT_BRIDGE_WORKDIR}"
 # Additional project roots whose existing histories may be shown in chat.
-# history_roots = ["D:/project", "C:/Users/your-name/Desktop/projects"]
+# history_roots = ["D:/example/workspaces", "C:/example/workspaces"]
 default_agent = "codex"
 
 # CLI shims such as codex.cmd may need a native executable or Node wrapper on Windows.
