@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Orchestrator } from './orchestrator.mjs';
+import { RunService } from './run-service.mjs';
 import { runners } from './agents.mjs';
 import { assignedProject, readConversation, scanHistory } from './catalog.mjs';
 
@@ -52,6 +54,7 @@ export class Host {
         this.db.exec('DELETE FROM running');
       });
     } catch (error) { this.db.close(); throw error; }
+    try { this.kernel = new Orchestrator(settings.database + '.runs.sqlite'); this.runs = new RunService(this, this.kernel); } catch(error) { this.kernel?.close(); this.db.exec('DELETE FROM instance'); this.db.close(); throw error; }
   }
 
   atomic(operation) {
@@ -135,7 +138,7 @@ export class Host {
     if (!text || text.length > 12000) return send('请输入 1 至 12000 个字符。');
     const [token, ...args] = text.split(/\s+/);
     const task = this.current(chat);
-    if (token === '/help') return send('/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
+    if (token === '/help') return send('/plan JSON任务图、/run、/runstatus、/runs、/runselect RunID、/attempts、/reconcile、/projects、/agents、/new 项目名 任务名、/list、/switch 任务ID、/history 页码、/native 页码 关键词、/transcript 会话编号 页码、/resume 会话编号、/stop、/answer 编号 回答、/allow 编号、/deny 编号');
     if (token === '/projects') return send([...this.settings.projects.keys()].join('\n'));
     if (token === '/agents') return send([...this.settings.agents].map(([name, config]) => `${name} · ${config.protocol}`).join('\n'));
     if (token === '/list') {
@@ -163,6 +166,7 @@ export class Host {
     }
     if (['/native', '/transcript', '/resume'].includes(token)) return this.nativeCommand(token, args, chat, task, send);
     if (!task || !this.allowed(task)) return send('请先用 /new 项目名 任务名 开始任务。');
+    if (await this.runs.command(token,args,task,chat,send)) return;
     if (token === '/history' || token === '记录') {
       const page = Number(args[0] ?? 1);
       if (!Number.isInteger(page) || page < 1 || page > 10000) return send('请输入有效页码。');
@@ -177,6 +181,7 @@ export class Host {
       const pending = this.active?.task === task.id && this.active.pending;
       const answer = token === '/answer' ? args.slice(1).join(' ') : token.slice(1);
       if (!pending || pending.id !== args[0] || (token === '/answer') !== (pending.kind === 'question') || !answer) return send('请求已过期，或编号和答复类型不匹配。');
+      if (pending.approval) { try { this.kernel.decideApproval(pending.approval.id,pending.approval.attempt,pending.approval.fence,answer); } catch(error) { return send(`审批无效：${error.message}`); } }
       this.add(task.id, 'operator', 'decision', `${pending.id} ${answer}`);
       pending.resolve(answer);
       return send('答复已交给代理。');
@@ -228,15 +233,15 @@ export class Host {
     }
   }
 
-  async ask(turn, agent, kind, message, send) {
+  async ask(turn, agent, kind, message, send, approval = null) {
     turn.controller.signal.throwIfAborted();
     if (turn.pending) return 'deny';
-    const id = randomUUID().slice(0, 12);
+    const id = approval?.id ?? randomUUID().slice(0, 12);
     const signal = turn.controller.signal;
     let abort;
     let timeout;
     const response = new Promise(resolve => {
-      turn.pending = { id, kind, resolve: decision => { turn.pending = null; resolve(decision); } };
+      turn.pending = { id, kind, approval, resolve: decision => { turn.pending = null; resolve(decision); } };
       const cancel = () => { if (turn.pending?.id === id) turn.pending.resolve(null); };
       abort = cancel;
       signal.addEventListener('abort', abort, { once: true });
@@ -258,6 +263,7 @@ export class Host {
   async close() {
     this.active?.controller.abort(new Error('桥接正在关闭'));
     await this.active?.done;
+    this.kernel.close();
     this.db.exec('DELETE FROM instance');
     this.db.close();
   }

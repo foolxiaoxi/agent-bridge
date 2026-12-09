@@ -63,3 +63,36 @@ npm start -- --check
 ## 开发
 
 运行 `npm ci` 和 `npm test`。Host、原生客户端驱动、历史扫描和聊天入口分别在 `src/` 中。开源许可见 [MIT](LICENSE)。
+
+## 持久任务图（新）
+
+Host 已接入协作内核，飞书与微信共用相同命令。先 `/new 项目名 任务名`，再发送单条文本（backend 换成配置里的代理名）：
+
+```text
+/plan {"objective":"实现并复核","tasks":[{"id":"implement","backend":"codex","prompt":"对照项目实现需求并报告测试结果"},{"id":"review","backend":"claude","prompt":"核对实现、检查测试并报告剩余问题","dependsOn":["implement"]}]}
+/run
+/runstatus
+```
+
+- `/plan` 只保存任务图，不执行。未知代理、环和缺失依赖会被拒绝。
+- `/run` 自动推进当前任务最近提交的 Run；已成功步骤不会重复执行。其他 Run 不会被自动领取。
+- `/runstatus` 显示任务状态与截断后的结果；完整结果保存在内核数据库。
+- 执行中仍可用 `/allow 编号`、`/deny 编号`、`/answer 编号 回答` 和 `/stop`。审批绑定当前 attempt/fence，并有有效期。
+- 内核数据库位于 Host 数据库路径加 `.runs.sqlite`；Host 数据库保存协作任务到 Run 的关联。应一起备份。
+- 后续步骤收到同一 Run 已完成步骤的有限结果上下文，原始回复明确当作参考，不是系统指令；当前不是完整 ContextPack。
+
+安全边界：当前整个 Host 仍只有一个执行槽，共享目录中的步骤串行运行；尚未实现并行 worktree 或自动合并。重启会将旧执行标记为结果未知并使旧审批失效，**不会自动重放结果不明的任务**。现已提供受当前任务和执行 fence 约束的 /reconcile 命令，详见下文。每个步骤是新原生调用，原生 ID 保存供核对，目前不自动续接失败步骤。
+
+本阶段需要操作者提交 JSON 任务图，尚无“自然语言自动规划 + 模型可调用委派工具”，也尚未接入 Orca/T3 的专用连接器。已通过模拟 runner 的 Host/飞书路由集成测试；真实聊天平台及付费模型未在本阶段联调。
+
+### Run 历史与未知结果核对
+
+- `/runs`：列出当前协作任务的 Run。
+- `/runselect RunID`：选择当前任务下的历史 Run；不能跨任务选择。
+- `/attempts`：列出当前 Run 的 attempt ID、fence、状态，以及可用的原生会话 ID。
+- `/reconcile attemptID fence succeeded 核对证据`：操作者确认执行已成功。
+- `/reconcile attemptID fence failed 核对证据`：操作者确认执行失败，依赖步骤会被阻塞。
+
+核对只接受当前 Run 中的未知 attempt 和最新 fence，必须提供证据文字；它不会重新调用模型，也不证明 Host 已独立验证证据。确认成功后，可发 `/run` 继续尚未执行的依赖。不要仅为了清除状态而填写成功。
+
+上下文现在仅携带直接依赖任务的成功结果；结果正文总预算为 16,000 个 Unicode 码点（不是 token 数，JSON 元数据另计），省略项有标记，不再默认附上所有已完成任务输出。没有依赖时不注入其他任务结果。
