@@ -12,7 +12,7 @@ export class Orchestrator {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     const hasVersion=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
-    if(hasVersion){const versions=this.db.prepare('SELECT version FROM schema_version').all();if(versions.length!==1||![1,2,3,4].includes(versions[0].version)){this.db.close();throw new Error('unsupported kernel schema');}}
+    if(hasVersion){const versions=this.db.prepare('SELECT version FROM schema_version').all();if(versions.length!==1||![1,2,3,4,5].includes(versions[0].version)){this.db.close();throw new Error('unsupported kernel schema');}}
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -24,7 +24,7 @@ export class Orchestrator {
       CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY,run TEXT NOT NULL,task TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL);`);
     this.atomic(()=>{
       this.db.exec("CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,attempt TEXT NOT NULL REFERENCES attempts(id),fence INTEGER NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,decision TEXT,expires INTEGER NOT NULL)");
-      this.db.exec('CREATE TABLE IF NOT EXISTS graph_receipts(run TEXT NOT NULL,attempt TEXT NOT NULL,request TEXT NOT NULL,body TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(attempt,request)); CREATE TABLE IF NOT EXISTS task_waits(attempt TEXT PRIMARY KEY REFERENCES attempts(id),body TEXT NOT NULL,checkpoint TEXT NOT NULL,state TEXT NOT NULL); DELETE FROM schema_version; INSERT INTO schema_version VALUES(4)');
+      this.db.exec('CREATE TABLE IF NOT EXISTS graph_receipts(run TEXT NOT NULL,attempt TEXT NOT NULL,request TEXT NOT NULL,body TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(attempt,request)); CREATE TABLE IF NOT EXISTS task_waits(attempt TEXT PRIMARY KEY REFERENCES attempts(id),body TEXT NOT NULL,checkpoint TEXT NOT NULL,state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS agent_messages(id TEXT PRIMARY KEY,run TEXT NOT NULL,sender TEXT NOT NULL,recipient TEXT NOT NULL,attempt TEXT NOT NULL REFERENCES attempts(id),request TEXT NOT NULL,body TEXT NOT NULL,text TEXT NOT NULL,reply_to TEXT,created INTEGER NOT NULL,acknowledged INTEGER NOT NULL DEFAULT 0,UNIQUE(attempt,request),FOREIGN KEY(run,sender) REFERENCES tasks(run,id),FOREIGN KEY(run,recipient) REFERENCES tasks(run,id)); CREATE INDEX IF NOT EXISTS message_inbox ON agent_messages(run,recipient); DELETE FROM schema_version; INSERT INTO schema_version VALUES(5)');
     });
   }
   close() { this.db.close(); }
